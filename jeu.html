@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>L'Odyssée de Zayd - Fluide</title>
+    <style>
+        body { margin: 0; background-color: #000; overflow: hidden; font-family: 'Verdana', sans-serif; user-select: none; display: flex; justify-content: center; align-items: center; height: 100vh; }
+        
+        /* Cadre du jeu */
+        #game-wrapper { position: relative; width: 800px; height: 500px; border: 4px solid #555; border-radius: 10px; background: #000; box-shadow: 0 0 50px black; overflow: hidden; }
+        canvas { display: block; }
+
+        /* Interface (HUD) */
+        #ui { position: absolute; top: 0; left: 0; width: 100%; padding: 15px; display: flex; justify-content: space-between; pointer-events: none; box-sizing: border-box; }
+        .badge { background: rgba(0,0,0,0.8); padding: 8px 15px; border-radius: 15px; border: 2px solid #FFF; color: #FFD700; font-weight: bold; font-size: 18px; text-shadow: 1px 1px 0 #000; }
+        .timer-box { color: #3498DB; border-color: #3498DB; }
+        .life-box { color: #FF4444; border-color: #FF4444; }
+
+        /* Écrans (Menu, Quiz, Fin) */
+        .screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(15, 20, 30, 0.95); display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 100; text-align: center; }
+        .hidden { display: none !important; }
+        
+        h1 { font-size: 36px; color: #E67E22; margin-bottom: 15px; text-transform: uppercase; letter-spacing: 2px; }
+        p { color: #DDD; font-size: 18px; margin-bottom: 30px; max-width: 600px; line-height: 1.6; }
+        
+        button { background: linear-gradient(to bottom, #27AE60, #1E8449); color: white; border: none; padding: 15px 40px; font-size: 20px; border-radius: 50px; cursor: pointer; font-weight: bold; box-shadow: 0 5px 0 #145A32; transition: 0.1s; margin: 5px; }
+        button:hover { transform: scale(1.05); filter: brightness(1.1); }
+        
+        /* Quiz */
+        .quiz-container { display: flex; flex-direction: column; gap: 10px; width: 80%; max-width: 400px; }
+        .quiz-btn { background: #34495E; border: 2px solid #5D6D7E; width: 100%; padding: 15px; border-radius: 8px; font-size: 16px; box-shadow: none; color: white; cursor: pointer; }
+        .quiz-btn:hover { background: #5D6D7E; transform: translateX(5px); }
+
+    </style>
+</head>
+<body>
+
+<div id="game-wrapper">
+    <canvas id="canvas" width="800" height="500"></canvas>
+    
+    <div id="ui">
+        <div class="badge timer-box">⏳ <span id="time-display">90</span>s</div>
+        <div class="badge">💰 <span id="score-display">0</span></div>
+        <div class="badge life-box">❤️ <span id="life-display">3</span></div>
+    </div>
+
+    <div id="start" class="screen">
+        <h1>Le Sablier des Empires</h1>
+        <p>Les Géants s'affrontent en fond.<br>
+        Zayd doit traverser le champ de bataille.<br>
+        <b>Ramasse les parchemins bleus pour le score, mais ne t'arrête pas !</b><br>
+        Le Quiz t'attend à la Porte de sortie.</p>
+        <button onclick="launchGame()">COURIR !</button>
+    </div>
+
+    <div id="quiz" class="screen hidden">
+        <h1 style="color:#F1C40F">La Porte est Verrouillée !</h1>
+        <p>Pour sortir, réponds à cette question de sagesse :</p>
+        <p id="q-text" style="color:#3498DB; font-weight:bold; font-size:22px;">...</p>
+        <div id="q-area" class="quiz-container"></div>
+    </div>
+
+    <div id="end" class="screen hidden">
+        <h1 id="end-title">FIN</h1>
+        <p id="end-msg">...</p>
+        <button onclick="location.reload()">REJOUER</button>
+    </div>
+</div>
+
+<script>
+    // --- 1. CHARGEMENT IMAGE ---
+    const bg = new Image();
+    bg.src = 'fond.jpg'; 
+    let bgReady = false;
+    bg.onload = () => { bgReady = true; };
+
+    // --- 2. AUDIO ---
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    function sfx(t) {
+        if(ac.state==='suspended') ac.resume();
+        const o=ac.createOscillator(), g=ac.createGain();
+        o.connect(g); g.connect(ac.destination);
+        const n=ac.currentTime;
+        
+        if(t=='jump'){o.freq(200,400,0.1);g.vol(0.1,0,0.1);}
+        if(t=='coin'){o.type='triangle';o.freq(1000,1800,0.1);g.vol(0.1,0,0.1);}
+        if(t=='scroll'){o.type='sine';o.freq(600,1200,0.3);g.vol(0.1,0,0.3);} // Son parchemin
+        if(t=='hurt'){o.type='sawtooth';o.freq(150,50,0.3);g.vol(0.3,0,0.3);} // Son fort
+        if(t=='win'){o.type='sine';o.freq(400,800,0.4);g.vol(0.2,0,0.4);}
+        
+        o.start(); o.stop(n+0.4);
+    }
+    OscillatorNode.prototype.freq=function(v1,v2,t){this.frequency.setValueAtTime(v1,ac.currentTime);this.frequency.linearRampToValueAtTime(v2,ac.currentTime+t);}
+    GainNode.prototype.vol=function(v1,v2,t){this.gain.setValueAtTime(v1,ac.currentTime);this.gain.linearRampToValueAtTime(v2,ac.currentTime+t);}
+
+    // --- 3. MOTEUR JEU ---
+    const cvs = document.getElementById('canvas');
+    const ctx = cvs.getContext('2d');
+    
+    const LEVEL_LEN = 3000;
+    let state = 'start';
+    let frame = 0;
+    let cameraX = 0;
+    let shake = 0;
+    let flash = 0;
+
+    let hero = {x: 50, y: 300, vx: 0, vy: 0, w: 30, h: 45, life: 3, invul: 0, anim: 0, ground: false};
+    let timer = 90;
+    let score = 0;
+    let timerInt;
+
+    let plats = [];
+    let items = [];
+    let debris = [];
+
+    const questions = [
+        {q: "Qui est l'Empire représenté par l'Aigle ?", a: ["Byzantin", "Viking"], r: 0},
+        {q: "Qui est l'Empire représenté par le Lion ?", a: ["Sassanide (Perse)", "Indien"], r: 0},
+        {q: "Quelle région profite de la guerre des géants ?", a: ["L'Arabie", "L'Europe"], r: 0},
+        {q: "Quelle religion va naître en Arabie ?", a: ["L'Islam", "Le Bouddhisme"], r: 0}
+    ];
+
+    function launchGame() {
+        document.getElementById('start').classList.add('hidden');
+        plats = []; items = []; debris = [];
+        hero.x = 100; hero.y = 300; hero.life = 3; score = 0; timer = 90; cameraX = 0;
+        
+        // Sol de départ
+        plats.push({x: -50, y: 400, w: 400, h: 50});
+        
+        // Génération aléatoire
+        for(let i=0; i<30; i++) {
+            let px = 350 + (i * 120);
+            let py = 350 - Math.random() * 120;
+            plats.push({x: px, y: py, w: 90, h: 20});
+            
+            // Items (Pièce ou Parchemin)
+            let type = Math.random() > 0.8 ? 'scroll' : 'coin';
+            items.push({x: px+35, y: py-30, type: type, active: true});
+        }
+        
+        // Arrivée (Porte)
+        plats.push({x: LEVEL_LEN, y: 350, w: 200, h: 50, exit: true});
+
+        clearInterval(timerInt);
+        timerInt = setInterval(() => {
+            if(state === 'play') {
+                timer--;
+                updateUI();
+                if(timer <= 0) gameOver("Le temps est écoulé !");
+            }
+        }, 1000);
+
+        state = 'play';
+        loop();
+    }
+
+    function loop() {
+        if(state === 'end') return;
+        requestAnimationFrame(loop);
+        if(state === 'play') update();
+        draw();
+    }
+
+    function update() {
+        frame++;
+        if(shake > 0) shake *= 0.85;
+        if(flash > 0) flash--;
+        if(hero.invul > 0) hero.invul--;
+
+        // Caméra Scrolling
+        let targetCam = hero.x - 200;
+        if(targetCam < 0) targetCam = 0;
+        if(targetCam > LEVEL_LEN - 600) targetCam = LEVEL_LEN - 600;
+        cameraX += (targetCam - cameraX) * 0.1;
+
+        // Contrôles
+        if(keys['ArrowRight']) hero.vx = 6;
+        else if(keys['ArrowLeft']) hero.vx = -6;
+        else hero.vx *= 0.8;
+
+        hero.vy += 0.8; hero.x += hero.vx; hero.y += hero.vy;
+        if(Math.abs(hero.vx) > 0.5 && hero.ground) hero.anim += 0.2; else hero.anim = 0;
+
+        // Plateformes
+        hero.ground = false;
+        plats.forEach(p => {
+            if(hero.x + hero.w > p.x && hero.x < p.x + p.w &&
+               hero.y + hero.h > p.y && hero.y + hero.h < p.y + p.h + 20 &&
+               hero.vy >= 0) {
+                hero.ground = true;
+                hero.vy = 0;
+                hero.y = p.y - hero.h;
+                if(p.exit) openGateKeeper(); // Ouvre le Quiz à la fin
+            }
+        });
+
+        // Vide
+        if(hero.y > 600) { hurt(); hero.x = cameraX + 100; hero.y = 200; hero.vy = 0; }
+
+        // Débris
+        if(frame % 45 === 0) {
+            debris.push({x: cameraX + Math.random() * 800, y: -50, vx: (Math.random()-0.5)*2, vy: 3 + Math.random()*2, s: 20 + Math.random()*20});
+        }
+        debris.forEach((d, i) => {
+            d.x += d.vx; d.y += d.vy;
+            if(d.y > 600) debris.splice(i, 1);
+            if(hero.invul <= 0 && rectCol(hero.x, hero.y, hero.w, hero.h, d.x, d.y, d.s, d.s)) {
+                hurt(); debris.splice(i, 1);
+            }
+        });
+
+        // Items
+        items.forEach(it => {
+            if(it.active && rectCol(hero.x, hero.y, hero.w, hero.h, it.x, it.y, 20, 20)) {
+                it.active = false;
+                if(it.type === 'coin') { score += 1; sfx('coin'); }
+                if(it.type === 'scroll') { score += 5; sfx('scroll'); } // Points bonus, pas d'arrêt !
+                updateUI();
+            }
+        });
+    }
+
+    function hurt() {
+        sfx('hurt');
+        hero.life--;
+        hero.invul = 60; 
+        shake = 20; 
+        flash = 20; // Gros flash rouge
+        updateUI();
+        if(hero.life <= 0) gameOver("Tu es tombé au combat !");
+    }
+
+    function openGateKeeper() {
+        state = 'quiz'; // Pause le jeu
+        document.getElementById('quiz').classList.remove('hidden');
+        
+        let q = questions[Math.floor(Math.random()*questions.length)];
+        document.getElementById('q-text').innerText = q.q;
+        let zone = document.getElementById('q-area'); zone.innerHTML = '';
+        
+        q.a.forEach((ans, i) => {
+            let btn = document.createElement('button');
+            btn.className = 'quiz-btn'; btn.innerText = ans;
+            btn.onclick = () => {
+                document.getElementById('quiz').classList.add('hidden');
+                if(i === q.r) win(); // Si juste = Victoire
+                else { 
+                    // Si faux, on reprend le jeu un peu en arrière
+                    hero.x -= 100; 
+                    hero.life--; updateUI();
+                    state = 'play';
+                    if(hero.life <= 0) gameOver("Mauvaise réponse fatale !");
+                    else alert("Mauvaise réponse ! La porte te repousse.");
+                }
+            };
+            zone.appendChild(btn);
+        });
+    }
+
+    function win() {
+        sfx('win');
+        state = 'end';
+        document.getElementById('end').classList.remove('hidden');
+        document.getElementById('end-title').innerText = "VICTOIRE !";
+        document.getElementById('end-title').style.color = "gold";
+        document.getElementById('end-msg').innerText = "Bravo ! Tu as traversé la guerre avec " + score + " points.";
+    }
+
+    function gameOver(msg) {
+        state = 'end';
+        document.getElementById('end').classList.remove('hidden');
+        document.getElementById('end-title').innerText = "PERDU";
+        document.getElementById('end-title').style.color = "red";
+        document.getElementById('end-msg').innerText = msg;
+    }
+
+    function draw() {
+        ctx.clearRect(0,0,800,500);
+        
+        // Fond
+        if(bgReady) ctx.drawImage(bg, 0, 0, 800, 500);
+        else {
+            let g = ctx.createLinearGradient(0,0,0,500); g.addColorStop(0, '#2C3E50'); g.addColorStop(1, '#C0392B');
+            ctx.fillStyle = g; ctx.fillRect(0,0,800,500);
+        }
+
+        ctx.save();
+        let sx = (Math.random()-0.5)*shake; let sy = (Math.random()-0.5)*shake;
+        ctx.translate(-cameraX + sx, sy);
+
+        // Plateformes
+        ctx.fillStyle = '#A04000';
+        plats.forEach(p => {
+            ctx.fillRect(p.x, p.y, p.w, p.h);
+            ctx.strokeStyle='#E67E22'; ctx.lineWidth=2; ctx.strokeRect(p.x,p.y,p.w,p.h);
+            if(p.exit) {
+                ctx.fillStyle='gold'; ctx.fillRect(p.x+50, p.y-60, 60, 60);
+                ctx.fillStyle='#000'; ctx.fillRect(p.x+70, p.y-60, 20, 60); // Porte
+            }
+        });
+
+        // Items
+        items.forEach(it => {
+            if(it.active) {
+                let float = Math.sin(frame*0.1)*5;
+                if(it.type === 'coin') {
+                    ctx.fillStyle='#F1C40F'; ctx.beginPath(); ctx.arc(it.x+10, it.y+10+float, 10, 0, 6.28); ctx.fill();
+                } else {
+                    // Parchemin Bleu (Bonus point, pas d'arret)
+                    ctx.fillStyle='#3498DB'; ctx.fillRect(it.x, it.y+float, 20, 25);
+                    ctx.fillStyle='#FFF'; ctx.fillRect(it.x+5, it.y+5+float, 10, 15);
+                }
+            }
+        });
+
+        // Débris
+        ctx.fillStyle = '#7F8C8D';
+        debris.forEach(d => ctx.fillRect(d.x, d.y, d.s, d.s));
+
+        // Zyad
+        drawZyad(hero.x, hero.y, hero.anim, hero.invul);
+
+        ctx.restore();
+
+        // Flash Rouge
+        if(flash > 0) {
+            ctx.fillStyle = `rgba(255, 0, 0, ${flash/20})`;
+            ctx.fillRect(0,0,800,500);
+        }
+    }
+
+    function drawZyad(x, y, anim, invul) {
+        if(invul%10 < 5) {
+            let leg = Math.sin(anim)*10;
+            ctx.fillStyle='#145A32'; ctx.fillRect(x+5, y+30, 8, 15+leg); ctx.fillRect(x+18, y+30, 8, 15-leg);
+            ctx.fillStyle='#27AE60'; ctx.fillRect(x, y+10, 30, 25);
+            ctx.fillStyle='#F39C12'; ctx.fillRect(x, y+25, 30, 5);
+            ctx.fillStyle='#E59866'; ctx.beginPath(); ctx.arc(x+15, y+5, 10, 0, 6.28); ctx.fill();
+            ctx.fillStyle='#FFF'; ctx.beginPath(); ctx.arc(x+15, y, 11, 3.14, 0); ctx.fill();
+            let dir = keys['ArrowLeft'] ? -3 : 3;
+            ctx.fillStyle='#000'; ctx.fillRect(x+15+dir, y+4, 3, 3);
+        }
+    }
+
+    function rectCol(x1,y1,w1,h1,x2,y2,w2,h2) { 
+        return x1<x2+w2 && x1+w1>x2 && y1<y2+h2 && y1+h1>y2; 
+    }
+
+    function updateUI() {
+        document.getElementById('time-display').innerText = timer;
+        document.getElementById('score-display').innerText = score;
+        document.getElementById('life-display').innerText = hero.life;
+    }
+
+    let keys={};
+    window.onkeydown=e=>{keys[e.code]=true; if((e.code=='Space'||e.code=='ArrowUp') && hero.ground && state=='play'){hero.vy=-14; sfx('jump');}};
+    window.onkeyup=e=>keys[e.code]=false;
+
+</script>
+</body>
+</html>
